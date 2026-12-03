@@ -16,8 +16,8 @@
 // Function decleartions
 static void initMotors();
 static void initStewart();
-static void calcRotationMatrix();
-static void calcMotorRotation(double theta_offset);
+Eigen::Matrix3d calcRotationMatrix(Eigen::Matrix3d intended);
+Eigen::Matrix3d calcMotorRotation(double theta_offset);
 static void step(char ang, double step);
 Vector3 toRayLibCoord(const Eigen::Vector3d& v);
 
@@ -35,6 +35,7 @@ Eigen::Vector3d top_center;
 struct motor {
 	double limb = 0.0;
 	double theta = 0.0;
+
 };
 struct motor motors[6];
 
@@ -98,6 +99,7 @@ static void initMotors()
 // Initialize the stewart platform given the values of the platform, base plate and the limbs
 static void initStewart()
 {
+	// points positions for the base and top with respect to their own frames, math found in kinematics papers
 	basePoints[0] << base_radius * sin(base_ang - pi / 6), -base_radius * cos(base_ang - pi / 6), 0;
 	basePoints[1] << base_radius * sin(base_ang - pi / 6), base_radius * cos(base_ang - pi / 6), 0;
 	basePoints[2] << base_radius * cos(base_ang), base_radius* sin(base_ang), 0;
@@ -112,6 +114,7 @@ static void initStewart()
 	topPoints[4] << -top_radius * cos(pi / 3 - top_ang), top_radius * sin(pi / 3 - top_ang), 0;
 	topPoints[5] << top_radius * cos(top_ang), -top_radius * sin(top_ang), 0;
 
+	// Forelimbs positions at the initial state, math for defining these was found through trial and error
 	foreLimbs[0] << (basePoints[0].x() / abs(basePoints[0].x())) * cos(fore_ang - pi / 2) * fore_limb, (basePoints[0].y() / abs(basePoints[0].y()))* sin(fore_ang - pi / 2)* fore_limb, 0.0;
 	foreLimbs[1] << (basePoints[1].x() / abs(basePoints[1].x())) * cos(fore_ang - pi / 2) * fore_limb, (basePoints[1].y() / abs(basePoints[1].y()))* sin(fore_ang - pi / 2)* fore_limb, 0.0;
 	foreLimbs[2] << (basePoints[2].x() / abs(basePoints[2].x())) * cos(fore_ang - (3 * pi) / 2) * fore_limb, (basePoints[2].y() / abs(basePoints[2].y()))* sin(fore_ang - (3 * pi) / 2)* fore_limb, 0.0;
@@ -121,9 +124,9 @@ static void initStewart()
 
 	initMotors();
 
-	top_center << 0, 0, AB_Dist;
-	limb_max = AB_Dist + fore_limb;
-	limb_min = AB_Dist - fore_limb;
+	top_center << 0, 0, limb;
+	limb_min = sqrt(pow(limb, 2) - pow(fore_limb, 2));
+	limb_max = fore_limb + limb_min;
 
 	printf("Initialized stewart metrics:\n");
 	printf("\tlimb : %.3fmm\n\tforelimb : %.3fmm\n\tmax BP_dist : %.3fmm\n\tmin BP_dist : %.3fmm\n", limb, fore_limb, limb_max, limb_min);
@@ -131,6 +134,7 @@ static void initStewart()
 	printf("Platform:\n\tradius : %.3f\n\tangle offset : %.3f\n", top_radius, top_ang);
 }
 
+// Calculate the position of the ForeLimbs
 static void calcForeLimbPos()
 {
 	foreLimbs[0] << (basePoints[0].x() / abs(basePoints[0].x())) * cos(fore_ang - pi / 2) * fore_limb, (basePoints[0].y() / abs(basePoints[0].y()))* sin(fore_ang - pi / 2)* fore_limb, 0.0;
@@ -140,6 +144,7 @@ static void calcForeLimbPos()
 	foreLimbs[4] << (basePoints[4].x() / abs(basePoints[4].x())) * cos((5 * pi) / 6 - fore_ang) * fore_limb, (basePoints[4].y() / abs(basePoints[4].y()))* sin((5 * pi) / 6 - fore_ang)* fore_limb, 0.0;
 	foreLimbs[5] << (basePoints[5].x() / abs(basePoints[5].x())) * cos(fore_ang - (3 * pi) / 2) * fore_limb, (basePoints[5].y() / abs(basePoints[5].y()))* sin(fore_ang - (3 * pi) / 2)* fore_limb, 0.0;
 
+	// move the ForeLimbs to the desired angle that the motors are at
 	for (int i = 0; i < 6; i++)
 	{
 		foreLimbs[i].x() = cos(motors[i].theta) * foreLimbs[i].x();
@@ -172,7 +177,7 @@ static void calcMotorRotation(double theta_step, int i)
 	}
 }
 
-static void calcRotationMatrix()
+Eigen::Matrix3d calcRotationMatrix(Eigen::Matrix3d intended)
 {
 	r_matrix << cos(beta) * cos(rho), sin(alpha)* sin(beta)* cos(rho) - cos(alpha) * sin(rho), cos(alpha)* sin(beta)* cos(rho) + sin(alpha) * sin(rho),
 				cos(beta) * sin(rho), sin(alpha) * sin(beta) * sin(rho) + cos(alpha) * cos(rho), cos(alpha) * sin(beta) * sin(rho) - sin(alpha) * cos(rho),
@@ -194,6 +199,14 @@ static void calcRotationMatrix()
 	}
 
 	calcForeLimbPos();
+
+	return r_matrix;
+}
+
+static void validateRotation()
+{
+	Eigen::Matrix3d intended = r_matrix;
+	r_matrix = calcRotationMatrix(r_matrix);
 }
 
 static void step(char ang, double step)
@@ -210,14 +223,14 @@ static void step(char ang, double step)
 		rho += step;
 		break;
 	}
-	calcRotationMatrix();
+	calcRotationMatrix(r_matrix);
+	//validateRotation();
 }
 
 Vector3 toRayLibCoord(const Eigen::Vector3d& v)
 {
 	return { (float)v.x(), (float)v.z(), -(float)v.y() };
 }
-
 
 int main(int argc, char** argv)
 {
@@ -234,7 +247,7 @@ int main(int argc, char** argv)
 	InitWindow(1280, 720, "Stewart Platform");
 
 	initStewart();
-	calcRotationMatrix();
+	calcRotationMatrix(r_matrix);
 	printRotationMatrix();
 	printMotors();
 	printPlatformVals();
