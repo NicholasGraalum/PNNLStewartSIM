@@ -16,8 +16,7 @@
 // Function decleartions
 static void initMotors();
 static void initStewart();
-Eigen::Matrix3d calcRotationMatrix(Eigen::Matrix3d intended);
-Eigen::Matrix3d calcMotorRotation(double theta_offset);
+static void calcRotationMatrix();
 static void step(char ang, double step);
 Vector3 toRayLibCoord(const Eigen::Vector3d& v);
 
@@ -26,11 +25,14 @@ const double pi = 3.14159265358979323846;
 double AB_Dist, base_ang, top_ang, base_radius, top_radius;
 double limb, fore_limb, fore_ang,limb_max, limb_min;
 
+double z_offset;
+
 // Points for the platform and base as well as the motors and center of the top platform  
 Eigen::Vector3d topPoints[6];
 Eigen::Vector3d basePoints[6];
 Eigen::Vector3d foreLimbs[6];
 Eigen::Vector3d top_center;
+bool checkLimb = true;
 
 struct motor {
 	double limb = 0.0;
@@ -74,7 +76,7 @@ static void printMotors()
 	for (int i = 0; i < 6; i++)
 	{
 		printf("motor @ (a_%d, b_%d) limb : %.3f , angle : %.3f , ", i+1, i+1, motors[i].limb, motors[i].theta);
-		printf("fore_limb : %.3f %.3f %.3f\n", foreLimbs[i].x(), foreLimbs[i].y(), foreLimbs[i].y());
+		printf("fore_limb : %.3f %.3f %.3f\n", foreLimbs[i].x(), foreLimbs[i].y(), foreLimbs[i].z());
 	}
 }
 
@@ -89,9 +91,7 @@ static void initMotors()
 		else offset = pi / 3;
 
 		motors[i].theta = 0.0;
-		motors[i].limb = AB_Dist + fore_limb * sin(motors[i].theta);
-
-
+		motors[i].limb = 0.0;
 		
 	}
 }
@@ -124,12 +124,13 @@ static void initStewart()
 
 	initMotors();
 
-	top_center << 0, 0, limb;
+	AB_Dist = sqrt(pow(limb, 2) - pow(((foreLimbs[0] + basePoints[0]) - topPoints[0]).norm(), 2));
+	top_center << 0, 0, AB_Dist;
 	limb_min = sqrt(pow(limb, 2) - pow(fore_limb, 2));
 	limb_max = fore_limb + limb_min;
 
 	printf("Initialized stewart metrics:\n");
-	printf("\tlimb : %.3fmm\n\tforelimb : %.3fmm\n\tmax BP_dist : %.3fmm\n\tmin BP_dist : %.3fmm\n", limb, fore_limb, limb_max, limb_min);
+	printf("\tlimb : %.3fmm\n\tforelimb : %.3fmm\n\tmax BP_dist : %.3fmm\n\tmin BP_dist : %.3fmm\n\tAB_Dist : %.3f\n", limb, fore_limb, limb_max, limb_min,AB_Dist);
 	printf("Base Plate:\n\tradius : %.3f\n\tangle offset : %.3f\n", base_radius, base_ang);
 	printf("Platform:\n\tradius : %.3f\n\tangle offset : %.3f\n", top_radius, top_ang);
 }
@@ -147,37 +148,16 @@ static void calcForeLimbPos()
 	// move the ForeLimbs to the desired angle that the motors are at
 	for (int i = 0; i < 6; i++)
 	{
+		foreLimbs[i].z() = (r_matrix * topPoints[i]).z();
+
+		motors[i].theta = asin(foreLimbs[i].z() / (foreLimbs[i]).norm());
 		foreLimbs[i].x() = cos(motors[i].theta) * foreLimbs[i].x();
 		foreLimbs[i].y() = cos(motors[i].theta) * foreLimbs[i].y();
-		foreLimbs[i].z() = sin(motors[i].theta) * fore_limb;
 	}
 }
 
-static void calcMotorRotation(double theta_step, int i)
-{
-	if ((i + 1) % 2)
-	{
-		if (motors[i].theta + theta_step > pi / 2) motors[i].theta = pi - motors[i].theta + theta_step;
-		else if (motors[i].theta + theta_step < 0)
-		{
-			motors[i].theta = 0;
-			printf("MAX @ MOTOR %d REACHED, alpha : %.3f beta : %.3f rho : %.3f\n", i, alpha, beta, rho);
-		}
-		else motors[i].theta += theta_step;
-	}
-	else
-	{
-		if (motors[i].theta - theta_step < pi / 2) motors[i].theta = pi + motors[i].theta - theta_step;
-		else if (motors[i].theta - theta_step > pi)
-		{
-			motors[i].theta = pi;
-			printf("MAX @ MOTOR %d REACHED, alpha : %.3f beta : %.3f rho : %.3f\n", i, alpha, beta, rho);
-		}
-		else motors[i].theta -= theta_step;
-	}
-}
-
-Eigen::Matrix3d calcRotationMatrix(Eigen::Matrix3d intended)
+// Calculate the rotation matrix given the alpha beta and rho
+static void calcRotationMatrix()
 {
 	r_matrix << cos(beta) * cos(rho), sin(alpha)* sin(beta)* cos(rho) - cos(alpha) * sin(rho), cos(alpha)* sin(beta)* cos(rho) + sin(alpha) * sin(rho),
 				cos(beta) * sin(rho), sin(alpha) * sin(beta) * sin(rho) + cos(alpha) * cos(rho), cos(alpha) * sin(beta) * sin(rho) - sin(alpha) * cos(rho),
@@ -189,7 +169,6 @@ Eigen::Matrix3d calcRotationMatrix(Eigen::Matrix3d intended)
 			Eigen::Vector3d B_world = top_center + r_matrix * topPoints[i];
 			Eigen::Vector3d AB = B_world - basePoints[i];
 			motors[i].limb = AB.norm();
-			//calcMotorRotation(atan(fore_limb / motors[i].limb), i);
 
 		}
 	}
@@ -200,15 +179,9 @@ Eigen::Matrix3d calcRotationMatrix(Eigen::Matrix3d intended)
 
 	calcForeLimbPos();
 
-	return r_matrix;
 }
 
-static void validateRotation()
-{
-	Eigen::Matrix3d intended = r_matrix;
-	r_matrix = calcRotationMatrix(r_matrix);
-}
-
+// stepping a given angle
 static void step(char ang, double step)
 {
 	switch (ang)
@@ -223,8 +196,9 @@ static void step(char ang, double step)
 		rho += step;
 		break;
 	}
-	calcRotationMatrix(r_matrix);
-	//validateRotation();
+	checkLimb = true;
+	calcRotationMatrix();
+	calcForeLimbPos();
 }
 
 Vector3 toRayLibCoord(const Eigen::Vector3d& v)
@@ -234,24 +208,19 @@ Vector3 toRayLibCoord(const Eigen::Vector3d& v)
 
 int main(int argc, char** argv)
 {
+
+	// measurements of the platform, change these depending on the design.n
 	limb = 200;
 	fore_limb = 55;
 	top_radius = 106.535;
 	top_ang = atan(top_radius / 28.0);
 	base_radius = 150.0;
 	base_ang = atan(base_radius / 45.0);
-	AB_Dist = sqrt(pow(limb, 2.0) - pow(fore_limb, 2.0));
 
-	fore_ang = pi / 3;//(pi - (2 * pi - (3* base_ang))/3)/2;
+	fore_ang = pi / 3; // (pi - (2 * pi - (3* base_ang))/3)/2;
 
+	// Camera settings and graphics 
 	InitWindow(1280, 720, "Stewart Platform");
-
-	initStewart();
-	calcRotationMatrix(r_matrix);
-	printRotationMatrix();
-	printMotors();
-	printPlatformVals();
-
 	Camera3D cam = {};
 	cam.position = { 500, 400, 500 };
 	cam.target = { 0, 100, 0 };
@@ -259,15 +228,27 @@ int main(int argc, char** argv)
 	cam.fovy = 45.0f;
 	cam.projection = CAMERA_PERSPECTIVE;
 	SetTargetFPS(60);
+	bool orbit = false;
 
+	// Initializatino of values and printing said values to the terminal
+	initStewart();
+	calcRotationMatrix();
+	printRotationMatrix();
+	printMotors();
+	printPlatformVals();
+
+	// angle chosen to rotate on
 	char ang = 'a';
-	bool rotate = false;
+
 	while (!WindowShouldClose())
 	{
-		if (IsKeyPressed(KEY_SPACE)) rotate = !rotate;
-		if (rotate) UpdateCamera(&cam, CAMERA_ORBITAL);
+		// Camera controls
+		if (IsKeyPressed(KEY_SPACE)) orbit = !orbit;
+		if (orbit) UpdateCamera(&cam, CAMERA_ORBITAL);
 		else UpdateCamera(&cam, CAMERA_PERSPECTIVE);
+		if (IsKeyPressed(KEY_ESCAPE)) CloseWindow();
 
+		// angle of rotation for the platform and steping said angle
 		if (IsKeyPressed(KEY_A)) ang = 'a';
 		if (IsKeyPressed(KEY_B)) ang = 'b';
 		if (IsKeyPressed(KEY_R)) ang = 'r';
@@ -275,7 +256,7 @@ int main(int argc, char** argv)
 		if (IsKeyPressed(KEY_EQUAL)) step(ang, 0.1);
 		if (IsKeyPressed(KEY_MINUS)) step(ang, -0.1);
 
-		if (IsKeyPressed(KEY_ESCAPE)) CloseWindow();
+		// drawing the graphics for the stewart platform
 		BeginDrawing();
 		ClearBackground(RAYWHITE);
 		BeginMode3D(cam);
@@ -287,14 +268,26 @@ int main(int argc, char** argv)
 					Eigen::Vector3d T2 = top_center + r_matrix * topPoints[j];
 					Eigen::Vector3d motor_fore_limb = basePoints[i] + foreLimbs[i];
 
-					DrawLine3D(toRayLibCoord(basePoints[i]), toRayLibCoord(T), RED);					// limbs
-					DrawLine3D(toRayLibCoord(basePoints[i]), toRayLibCoord( motor_fore_limb), DARKGREEN);
+					DrawLine3D(toRayLibCoord(basePoints[i]), toRayLibCoord( motor_fore_limb), DARKGREEN); // foreLimbs 
+					double len = (T - motor_fore_limb).norm();
+					if (len < 198 || len > 202)
+					{
+						DrawLine3D(toRayLibCoord(motor_fore_limb), toRayLibCoord(T), MAROON);
+						if(checkLimb) printf("Limb length @ %i \n\tlimb : %.3f\n\tb to fl : %.3f\n", i+1 , (T - motor_fore_limb).norm(), (topPoints[i] - motor_fore_limb).norm());
+						if (i == 5) checkLimb = false;
+					}
+					else
+					{
+						DrawLine3D(toRayLibCoord(motor_fore_limb), toRayLibCoord(T), GREEN);
+					}
 
-					DrawLine3D(toRayLibCoord(basePoints[i]), toRayLibCoord(basePoints[j]), DARKGRAY);	// lines connecting base plate
-					DrawLine3D(toRayLibCoord(T), toRayLibCoord(T2), BLUE);								// lines connecting top plate
 
-					DrawSphere(toRayLibCoord(basePoints[i]), 4.0f, DARKGRAY);							// draw base points
-					DrawSphere(toRayLibCoord(T), 4.0f, BLUE);											// draw top points
+					DrawLine3D(toRayLibCoord(basePoints[i]), toRayLibCoord(basePoints[j]), DARKGRAY);	 // lines connecting base plate
+					DrawLine3D(toRayLibCoord(T), toRayLibCoord(T2), BLUE);								 // lines connecting top plate
+
+					DrawSphere(toRayLibCoord(basePoints[i]), 4.0f, DARKGRAY);							 // draw base points
+					DrawSphere(toRayLibCoord(T), 4.0f, BLUE);											 // draw top points
+					DrawSphere(toRayLibCoord(motor_fore_limb), 4.0f, DARKGREEN);
 				}
 		EndMode3D();
 		DrawText(TextFormat("alpha : %.3f beta : %.3f rho : %.3f", alpha, beta, rho), 10, 10, 20, BLACK);
